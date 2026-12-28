@@ -21,9 +21,14 @@ jobs:
           mkdir -p ~/.android
           [ -f ~/.android/debug.keystore ] || keytool -genkeypair -keystore ~/.android/debug.keystore -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
       - run: chmod +x gradlew && ./gradlew testDebugUnitTest assembleDebug
-      - run: |
-          "$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)/apksigner" verify --print-certs app/build/outputs/apk/debug/app-debug.apk | grep SHA-256
-          keytool -list -v -keystore ~/.android/debug.keystore -storepass android | grep SHA256:
+        env:
+          DEBUG_KEYSTORE: /home/runner/.android/debug.keystore
+      - name: Check the APK is signed with the saved key
+        run: |
+          apk=$("$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)/apksigner" verify --print-certs app/build/outputs/apk/debug/app-debug.apk | grep -m1 'SHA-256 digest' | awk '{print $NF}')
+          key=$(keytool -list -v -keystore ~/.android/debug.keystore -storepass android | grep -m1 'SHA256:' | awk '{print $2}' | tr -d ':' | tr 'A-F' 'a-f')
+          echo "apk=$apk key=$key"
+          [ -n "$apk" ] && [ "$apk" = "$key" ]
       - uses: actions/upload-artifact@v4
         with:
           name: subscriber-manager-apk

@@ -20,6 +20,13 @@ android {
         }
     }
 
+    signingConfigs {
+        getByName("debug") {
+            // على GitHub نوقّع بالمفتاح المحفوظ حتى تنثبت النسخ فوق بعضها
+            System.getenv("DEBUG_KEYSTORE")?.let { storeFile = file(it) }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
