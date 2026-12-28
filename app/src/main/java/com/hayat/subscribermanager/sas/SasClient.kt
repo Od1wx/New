@@ -4,6 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import javax.net.ssl.HttpsURLConnection
 
 data class SasStatus(
     val fullName: String?,
@@ -23,7 +24,7 @@ fun interface SasTransport {
 }
 
 /** يدخل لبوابة المشترك بيوزره وباسورده ويقرأ حالته. */
-class SasClient(private val transport: SasTransport = HttpTransport(DEFAULT_BASE_URL)) {
+class SasClient(private val transport: SasTransport = HttpTransport(DEFAULT_BASE_URL, HAYAT_CERT_SHA256)) {
 
     fun fetchStatus(username: String, password: String): SasStatus {
         val token = tokenFrom(login(username, password))
@@ -131,14 +132,19 @@ class SasClient(private val transport: SasTransport = HttpTransport(DEFAULT_BASE
 
     companion object {
         const val DEFAULT_BASE_URL = "https://ftth.hayat-isp.net/user/api/index.php/api/"
+        /** بصمة شهادة سيرفر حياة (CN=sasradius، تنتهي 2031). إذا تغيرت لازم تتحدث هنا. */
+        const val HAYAT_CERT_SHA256 = "a8117cf21ad735d7444efbfe19d0c99870718c64565751e0966192e77ccdc73c"
         private val SAFE_KEYS = listOf("expir", "status", "online", "acctstarttime", "acctstoptime", "message")
     }
 }
 
-class HttpTransport(private val baseUrl: String) : SasTransport {
+class HttpTransport(private val baseUrl: String, pinnedSha256: String? = null) : SasTransport {
+    private val pinned = pinnedSha256?.let { PinnedCertificate(it) }
+
     override fun send(method: String, route: String, payload: JSONObject?, token: String?): HttpReply {
         val connection = URL(baseUrl + route).openConnection() as HttpURLConnection
         try {
+            if (connection is HttpsURLConnection) pinned?.protect(connection)
             connection.requestMethod = method
             connection.connectTimeout = 15000
             connection.readTimeout = 15000
