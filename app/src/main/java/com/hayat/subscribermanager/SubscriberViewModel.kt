@@ -7,6 +7,10 @@ import com.hayat.subscribermanager.data.AppDatabase
 import com.hayat.subscribermanager.data.Subscriber
 import com.hayat.subscribermanager.data.SubscriberRepository
 import com.hayat.subscribermanager.sas.SasClient
+import com.hayat.subscribermanager.sas.describeCertificates
+import com.hayat.subscribermanager.sas.readServerCertificates
+import java.net.URL
+import javax.net.ssl.SSLException
 import com.hayat.subscribermanager.sas.parseExpiry
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -120,6 +124,11 @@ class SubscriberViewModel(application: Application) : AndroidViewModel(applicati
             client.diagnose(username, password)
         } catch (e: CancellationException) {
             throw e
+        } catch (e: SSLException) {
+            val certificates = runCatching {
+                describeCertificates(readServerCertificates(URL(SasClient.DEFAULT_BASE_URL).host))
+            }.getOrElse { "ما قدرنا نقرأ الشهادة: ${it.message}" }
+            "خطأ: ${e.message}\n\n$certificates"
         } catch (e: Exception) {
             "خطأ: ${e.javaClass.simpleName}: ${e.message}"
         }
@@ -154,7 +163,11 @@ class SubscriberViewModel(application: Application) : AndroidViewModel(applicati
                 val error = result.exceptionOrNull()
                 current.copy(
                     onlineKnown = false,
-                    syncError = error?.message ?: error?.javaClass?.simpleName
+                    syncError = if (error is SSLException) {
+                        "الموبايل ما يثق بشهادة الموقع. افتح المشترك واضغط «تشخيص الاتصال»"
+                    } else {
+                        error?.message ?: error?.javaClass?.simpleName
+                    }
                 )
             }
         )
