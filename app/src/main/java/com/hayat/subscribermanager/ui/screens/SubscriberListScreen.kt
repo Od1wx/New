@@ -14,16 +14,18 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Circle
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
@@ -39,6 +41,9 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -58,14 +63,23 @@ fun SubscriberListScreen(
     val query by viewModel.searchQuery.collectAsState()
     val filter by viewModel.statusFilter.collectAsState()
 
+    val syncing by viewModel.syncing.collectAsState()
+    val message by viewModel.message.collectAsState()
+
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text("إدارة المشتركين", fontWeight = FontWeight.Bold) },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.primary,
-                    titleContentColor = Color.White
-                )
+                    titleContentColor = Color.White,
+                    actionIconContentColor = Color.White
+                ),
+                actions = {
+                    IconButton(onClick = viewModel::refreshAll, enabled = !syncing) {
+                        Icon(Icons.Filled.Refresh, contentDescription = "تحديث الكل")
+                    }
+                }
             )
         },
         floatingActionButton = {
@@ -75,6 +89,11 @@ fun SubscriberListScreen(
         }
     ) { padding ->
         Column(modifier = Modifier.padding(padding).fillMaxSize()) {
+
+            if (syncing) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            message?.let {
+                Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 16.dp))
+            }
 
             OutlinedTextField(
                 value = query,
@@ -107,17 +126,17 @@ fun SubscriberListScreen(
                 FilterChip(
                     selected = filter == StatusFilter.EXPIRED,
                     onClick = { viewModel.setStatusFilter(StatusFilter.EXPIRED) },
-                    label = { Text("منتهي") }
+                    label = { Text("مخلص") }
                 )
                 FilterChip(
                     selected = filter == StatusFilter.ONLINE,
                     onClick = { viewModel.setStatusFilter(StatusFilter.ONLINE) },
-                    label = { Text("أونلاين") }
+                    label = { Text("متصل") }
                 )
                 FilterChip(
                     selected = filter == StatusFilter.OFFLINE,
                     onClick = { viewModel.setStatusFilter(StatusFilter.OFFLINE) },
-                    label = { Text("أوفلاين") }
+                    label = { Text("فاصل") }
                 )
             }
 
@@ -139,8 +158,7 @@ fun SubscriberListScreen(
                         SubscriberCard(
                             subscriber = subscriber,
                             onClick = { onEditClick(subscriber.id) },
-                            onToggleOnline = { viewModel.toggleOnline(subscriber) },
-                            onToggleActive = { viewModel.toggleActive(subscriber) },
+                            onRefresh = { viewModel.refresh(subscriber) },
                             onDelete = { viewModel.deleteSubscriber(subscriber) }
                         )
                     }
@@ -154,13 +172,15 @@ fun SubscriberListScreen(
 private fun SubscriberCard(
     subscriber: Subscriber,
     onClick: () -> Unit,
-    onToggleOnline: () -> Unit,
-    onToggleActive: () -> Unit,
+    onRefresh: () -> Unit,
     onDelete: () -> Unit
 ) {
+    var showPassword by remember { mutableStateOf(false) }
+    val active = subscriber.activeNow()
+    val online = subscriber.onlineNow()
+
     Card(
-        modifier = Modifier
-            .fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth(),
         onClick = onClick,
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
     ) {
@@ -170,54 +190,64 @@ private fun SubscriberCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(subscriber.name, fontWeight = FontWeight.Bold, fontSize = MaterialTheme.typography.titleMedium.fontSize)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onToggleOnline) {
-                        Icon(
-                            Icons.Filled.Circle,
-                            contentDescription = if (subscriber.isOnline) "أونلاين" else "أوفلاين",
-                            tint = if (subscriber.isOnline) Color(0xFF2E7D32) else Color(0xFFBDBDBD),
-                            modifier = Modifier.size(14.dp)
-                        )
-                    }
-                    IconButton(onClick = onDelete) {
-                        Icon(Icons.Filled.Delete, contentDescription = "حذف", tint = MaterialTheme.colorScheme.error)
-                    }
+                Text(
+                    subscriber.name.ifBlank { subscriber.username },
+                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = onRefresh) {
+                    Icon(Icons.Filled.Refresh, contentDescription = "تحديث")
+                }
+                IconButton(onClick = onDelete) {
+                    Icon(Icons.Filled.Delete, contentDescription = "حذف", tint = MaterialTheme.colorScheme.error)
                 }
             }
 
-            Spacer(modifier = Modifier.height(4.dp))
             Text("اليوزر: ${subscriber.username}", color = MaterialTheme.colorScheme.onSurfaceVariant)
-
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "الباسورد: " + if (showPassword) subscriber.password else "••••••",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                IconButton(onClick = { showPassword = !showPassword }) {
+                    Icon(
+                        if (showPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                        contentDescription = "إظهار الباسورد"
+                    )
+                }
+            }
             subscriber.expiryDate?.let {
-                Text("تاريخ الانتهاء: $it", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("ينتهي: $it", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
 
             Spacer(modifier = Modifier.height(8.dp))
 
             Row(verticalAlignment = Alignment.CenterVertically) {
                 StatusBadge(
-                    text = if (subscriber.isActive) "مفعل" else "منتهي",
-                    color = if (subscriber.isActive) Color(0xFF2E7D32) else Color(0xFFC62828),
-                    onClick = onToggleActive
+                    text = when (active) { true -> "مفعل"; false -> "مخلص"; null -> "الاشتراك ؟" },
+                    color = when (active) { true -> Color(0xFF2E7D32); false -> Color(0xFFC62828); null -> Color(0xFF757575) }
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 StatusBadge(
-                    text = if (subscriber.isOnline) "أونلاين" else "أوفلاين",
-                    color = if (subscriber.isOnline) Color(0xFF1565C0) else Color(0xFF757575),
-                    onClick = onToggleOnline
+                    text = when (online) { true -> "متصل"; false -> "فاصل"; null -> "الاتصال ؟" },
+                    color = when (online) { true -> Color(0xFF1565C0); false -> Color(0xFFE65100); null -> Color(0xFF757575) }
                 )
+            }
+
+            subscriber.lastSync?.let {
+                Text("آخر تحديث: $it", style = MaterialTheme.typography.bodySmall)
+            }
+            subscriber.syncError?.let {
+                Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
         }
     }
 }
 
 @Composable
-private fun StatusBadge(text: String, color: Color, onClick: () -> Unit) {
-    Card(
-        onClick = onClick,
-        colors = CardDefaults.cardColors(containerColor = color.copy(alpha = 0.15f))
-    ) {
+private fun StatusBadge(text: String, color: Color) {
+    Card(colors = CardDefaults.cardColors(containerColor = color.copy(alpha = 0.15f))) {
         Text(
             text = text,
             color = color,

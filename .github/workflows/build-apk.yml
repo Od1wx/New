@@ -12,7 +12,18 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
-      - run: chmod +x gradlew && ./gradlew assembleDebug
+      # نفس مفتاح التوقيع بين البناءات حتى تنثبت النسخة الجديدة فوق القديمة
+      - uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: debug-keystore-v1
+      - run: |
+          mkdir -p ~/.android
+          [ -f ~/.android/debug.keystore ] || keytool -genkeypair -keystore ~/.android/debug.keystore -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+      - run: chmod +x gradlew && ./gradlew testDebugUnitTest assembleDebug
+      - run: |
+          "$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)/apksigner" verify --print-certs app/build/outputs/apk/debug/app-debug.apk | grep SHA-256
+          keytool -list -v -keystore ~/.android/debug.keystore -storepass android | grep SHA256:
       - uses: actions/upload-artifact@v4
         with:
           name: subscriber-manager-apk

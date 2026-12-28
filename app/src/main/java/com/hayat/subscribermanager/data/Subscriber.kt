@@ -1,18 +1,13 @@
 package com.hayat.subscribermanager.data
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.PrimaryKey
+import com.hayat.subscribermanager.sas.parseExpiry
+import java.util.Date
 
 /**
- * يمثل مشترك واحد في النظام.
- *
- * name        : اسم المشترك (الاسم الكامل)
- * username    : اسم المستخدم (اليوزر) الخاص به
- * password    : كلمة سر اليوزر
- * isActive    : هل الاشتراك مفعل حاليًا أو منتهي
- * expiryDate  : تاريخ انتهاء الاشتراك (نص بصيغة yyyy-MM-dd)، اختياري
- * isOnline    : هل المشترك متصل الآن (أونلاين) أو غير متصل (أوفلاين)
- * notes       : ملاحظات إضافية اختيارية
+ * مشترك واحد. الاسم والانتهاء وحالة الاتصال تنجلب من بوابة حياة باليوزر والباسورد.
  */
 @Entity(tableName = "subscribers")
 data class Subscriber(
@@ -21,8 +16,17 @@ data class Subscriber(
     val name: String,
     val username: String,
     val password: String,
-    val isActive: Boolean = true,
+    val isActive: Boolean = false,
     val expiryDate: String? = null,
     val isOnline: Boolean = false,
-    val notes: String? = null
-)
+    val notes: String? = null,
+    @ColumnInfo(defaultValue = "0")
+    val onlineKnown: Boolean = false,
+    val lastSync: String? = null,
+    val syncError: String? = null
+) {
+    /** مفعل أو مخلص حسب تاريخ الانتهاء، و null إذا التاريخ غير معروف. */
+    fun activeNow(now: Date = Date()): Boolean? = parseExpiry(expiryDate)?.after(now)
+
+    fun onlineNow(): Boolean? = if (onlineKnown) isOnline else null
+}

@@ -6,6 +6,17 @@ import androidx.lifecycle.viewModelScope
 import com.hayat.subscribermanager.data.AppDatabase
 import com.hayat.subscribermanager.data.Subscriber
 import com.hayat.subscribermanager.data.SubscriberRepository
+import com.hayat.subscribermanager.sas.SasClient
+import com.hayat.subscribermanager.sas.parseExpiry
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -20,6 +31,14 @@ enum class StatusFilter { ALL, ACTIVE, EXPIRED, ONLINE, OFFLINE }
 class SubscriberViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repository: SubscriberRepository
+    private val client = SasClient()
+    private val syncLock = Mutex()
+
+    private val _syncing = MutableStateFlow(false)
+    val syncing: StateFlow<Boolean> = _syncing
+
+    private val _message = MutableStateFlow<String?>(null)
+    val message: StateFlow<String?> = _message
 
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery
@@ -38,10 +57,10 @@ class SubscriberViewModel(application: Application) : AndroidViewModel(applicati
         subscribers = combine(rawList, _statusFilter) { list, filter ->
             when (filter) {
                 StatusFilter.ALL -> list
-                StatusFilter.ACTIVE -> list.filter { it.isActive }
-                StatusFilter.EXPIRED -> list.filter { !it.isActive }
-                StatusFilter.ONLINE -> list.filter { it.isOnline }
-                StatusFilter.OFFLINE -> list.filter { !it.isOnline }
+                StatusFilter.ACTIVE -> list.filter { it.activeNow() == true }
+                StatusFilter.EXPIRED -> list.filter { it.activeNow() == false }
+                StatusFilter.ONLINE -> list.filter { it.onlineNow() == true }
+                StatusFilter.OFFLINE -> list.filter { it.onlineNow() == false }
             }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     }
@@ -56,11 +75,13 @@ class SubscriberViewModel(application: Application) : AndroidViewModel(applicati
 
     fun saveSubscriber(subscriber: Subscriber) {
         viewModelScope.launch {
-            if (subscriber.id == 0L) {
+            val id = if (subscriber.id == 0L) {
                 repository.save(subscriber)
             } else {
                 repository.update(subscriber)
+                subscriber.id
             }
+            syncLock.withLock { sync(id) }
         }
     }
 
@@ -68,16 +89,76 @@ class SubscriberViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch { repository.delete(subscriber) }
     }
 
-    fun toggleOnline(subscriber: Subscriber) {
+    fun refresh(subscriber: Subscriber) {
+        viewModelScope.launch { syncLock.withLock { sync(subscriber.id) } }
+    }
+
+    fun refreshAll() {
+        if (_syncing.value) return
+        _syncing.value = true
+        _message.value = null
         viewModelScope.launch {
-            repository.update(subscriber.copy(isOnline = !subscriber.isOnline))
+            try {
+                var failures = 0
+                for (subscriber in repository.observeAll().first()) {
+                    val ok = syncLock.withLock { sync(subscriber.id) }
+                    failures = if (ok) 0 else failures + 1
+                    // نتوقف حتى ما تنحظر من السيرفر بسبب محاولات فاشلة متتالية
+                    if (failures >= 3) {
+                        _message.value = "توقف التحديث بعد 3 محاولات فاشلة متتالية"
+                        break
+                    }
+                }
+            } finally {
+                _syncing.value = false
+            }
         }
     }
 
-    fun toggleActive(subscriber: Subscriber) {
-        viewModelScope.launch {
-            repository.update(subscriber.copy(isActive = !subscriber.isActive))
+    suspend fun diagnose(username: String, password: String): String = withContext(Dispatchers.IO) {
+        try {
+            client.diagnose(username, password)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            "خطأ: ${e.javaClass.simpleName}: ${e.message}"
         }
+    }
+
+    private suspend fun sync(id: Long): Boolean {
+        val target = repository.getById(id) ?: return true
+        val result = try {
+            Result.success(withContext(Dispatchers.IO) { client.fetchStatus(target.username, target.password) })
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+        // نقرأ من جديد حتى ما نمسح تعديل صار أثناء الانتظار
+        val current = repository.getById(id) ?: return true
+        if (current.username != target.username || current.password != target.password) return true
+        val status = result.getOrNull()
+        repository.update(
+            if (status != null) {
+                val expiry = status.expiration ?: current.expiryDate
+                current.copy(
+                    name = current.name.ifBlank { status.fullName.orEmpty() },
+                    expiryDate = expiry,
+                    isActive = parseExpiry(expiry)?.after(Date()) ?: false,
+                    isOnline = status.isOnline ?: false,
+                    onlineKnown = status.isOnline != null,
+                    lastSync = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date()),
+                    syncError = null
+                )
+            } else {
+                val error = result.exceptionOrNull()
+                current.copy(
+                    onlineKnown = false,
+                    syncError = error?.message ?: error?.javaClass?.simpleName
+                )
+            }
+        )
+        return status != null
     }
 
     suspend fun getById(id: Long): Subscriber? = repository.getById(id)
